@@ -62,6 +62,7 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:15px}
     <label class="filebtn" for="fileIn">Uit galerij<input id="fileIn" type="file" accept="image/*"></label>
     <button id="bVRot" disabled>Draai camerabeeld</button>
     <button id="bCal" disabled>Kalibreren</button>
+    <button id="bRed" disabled>Raster via rode hoeken</button>
     <button id="bRot" disabled>Draai bord 90°</button>
     <label class="filebtn" style="gap:6px">Camera bij<select id="camSide" style="font:inherit;font-size:16px;background:transparent;color:inherit;border:0"><option value="b">zwart</option><option value="w">wit</option></select></label>
     <button id="bRef" disabled>Vóór vastleggen</button>
@@ -112,7 +113,8 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:15px}
   <h2>Zo gebruik je het</h2>
   <ol>
     <li>Zet de telefoon vast achter het bord, zo hoog mogelijk. Hij mag daarna niet meer bewegen.</li>
-    <li>Kalibreer op een <b>leeg bord</b>: druk op Kalibreren en tik de vier hoeken van de vakjes aan (niet de houten rand), in willekeurige volgorde. Houd je vinger vast en schuif; het vergrootglas laat zien waar het kruisje staat. Daarna kun je een stip nog verslepen.</li>
+    <li><b>Makkelijkst:</b> leg net buiten elke hoek van de 64 vakjes een rood vlakje (rood LEGO-steentje of rood papier), met één punt precies tegen de hoek van de vakjes. Druk dan op Raster via rode hoeken.</li>
+    <li>Of kalibreer met de hand op een <b>leeg bord</b>: druk op Kalibreren en tik de vier hoeken van de vakjes aan (niet de houten rand), in willekeurige volgorde. Houd je vinger vast en schuif; het vergrootglas laat zien waar het kruisje staat. Daarna kun je een stip nog verslepen.</li>
     <li>De pagina zoekt zelf uit welke hoek a1 is (kies bij 'Camera bij' aan welke kant de telefoon staat). Het rechtgetrokken bord laat het bord altijd zien vanaf wit: wit onderaan, zwart bovenaan. Klopt dat niet, druk dan op Draai bord 90°.</li>
     <li>Zet daarna de stukken neer. De kalibratie blijft bewaard zolang de telefoon niet beweegt. Het geeft niet als de bovenkant van hoge stukken buiten beeld valt.</li>
     <li>Rijd de robot uit beeld en druk op Vóór vastleggen.</li>
@@ -309,7 +311,7 @@ const N=320,S=N/8,FILES='abcdefgh',NAMES=['a1','h1','h8','a8'];
 let mode=null,photo=null,corners=[],H=null,lut=null,ref=null,cur=null,calibrating=false,scores=null;
 
 const msg=t=>{$('msg').textContent=t};
-const enable=()=>{const has=!!mode;$('bCal').disabled=!has;$('bRef').disabled=!(has&&H);$('bCur').disabled=!(has&&H&&ref);$('bNext').disabled=!cur;$('bRot').disabled=!H;$('bVRot').disabled=mode!=='video';$('bAuto').disabled=!(mode==='video'&&H);live.style.touchAction=(calibrating||!ref)?'none':'auto'};
+const enable=()=>{const has=!!mode;$('bCal').disabled=!has;$('bRef').disabled=!(has&&H);$('bCur').disabled=!(has&&H&&ref);$('bNext').disabled=!cur;$('bRot').disabled=!H;$('bRed').disabled=!mode;$('bVRot').disabled=mode!=='video';$('bAuto').disabled=!(mode==='video'&&H);live.style.touchAction=(calibrating||!ref)?'none':'auto'};
 
 function setSize(w,h){
   if(live.width!==w||live.height!==h){live.width=w;live.height=h;off.width=w;off.height=h;
@@ -450,6 +452,47 @@ function autoOrder(pts){
   return $('camSide').value==='w'?[P(1),P(0),P(3),P(2)]:[P(3),P(2),P(1),P(0)];
 }
 $('camSide').addEventListener('change',()=>{if(corners.length===4&&!calibrating){corners=autoOrder(corners);finishCal();saveCal();ref=null;cur=null;scores=null;enable();msg('Kant aangepast. Leg vóór opnieuw vast.')}});
+
+/* ---------- automatisch raster via 4 rode vlakjes ---------- */
+// Leg net buiten elke hoek van de 64 vakjes een rood vlakje, met één punt tegen de hoek.
+// We zoeken de 4 grootste rode vlekken en nemen van elke vlek het punt dat het dichtst bij het midden ligt.
+function findRed(){
+  drawSource(octx);
+  const W=off.width,Hh=off.height,d=octx.getImageData(0,0,W,Hh).data,w=W>>1,h=Hh>>1,mask=new Uint8Array(w*h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const p=((y*2)*W+x*2)*4,r=d[p],g=d[p+1],b=d[p+2],mx=Math.max(g,b),mn=Math.min(g,b);
+    if(r>100&&r-mx>60&&(r-mn)/r>0.5){const hue=60*(g-b)/(r-mn);if(Math.abs(hue)<15)mask[y*w+x]=1}
+  }
+  const blobs=[],seen=new Uint8Array(w*h),st=[];
+  for(let i=0;i<w*h;i++){
+    if(!mask[i]||seen[i])continue;
+    const px=[];st.push(i);seen[i]=1;
+    while(st.length){const k=st.pop(),x=k%w,y=(k-x)/w;px.push(x,y);
+      for(const n of [k-1,k+1,k-w,k+w]){if(n<0||n>=w*h||seen[n]||!mask[n])continue;if((n===k-1&&x===0)||(n===k+1&&x===w-1))continue;seen[n]=1;st.push(n)}}
+    if(px.length/2>=12)blobs.push(px);
+  }
+  blobs.sort((a,b)=>b.length-a.length);
+  return {blobs:blobs.slice(0,4),count:blobs.length};
+}
+function redCorners(){
+  const {blobs,count}=findRed();
+  if(blobs.length<4)return {err:'Ik vind '+count+' rode vlak'+(count===1?'':'ken')+' in plaats van 4.'};
+  const cen=blobs.map(px=>{let sx=0,sy=0;for(let i=0;i<px.length;i+=2){sx+=px[i];sy+=px[i+1]}return[sx*2/px.length,sy*2/px.length]});
+  const mx=cen.reduce((t,c)=>t+c[0],0)/4,my=cen.reduce((t,c)=>t+c[1],0)/4;
+  const tips=blobs.map((px,j)=>{
+    let dx=mx-cen[j][0],dy=my-cen[j][1];const L=Math.hypot(dx,dy)||1;dx/=L;dy/=L;
+    let best=-1e9;for(let i=0;i<px.length;i+=2){const v=px[i]*dx+px[i+1]*dy;if(v>best)best=v}
+    let sx=0,sy=0,n=0;for(let i=0;i<px.length;i+=2){if(px[i]*dx+px[i+1]*dy>=best-1.5){sx+=px[i];sy+=px[i+1];n++}}
+    return[(sx/n)*2+1,(sy/n)*2+1];
+  });
+  return {tips};
+}
+$('bRed').addEventListener('click',()=>{
+  const r=redCorners();
+  if(r.err){msg(r.err+' Leg bij elke hoek van het bord een duidelijk rood vlakje en zorg voor genoeg licht.');return}
+  calibrating=false;corners=autoOrder(r.tips);finishCal();saveCal();ref=null;cur=null;scores=null;enable();
+  msg('Raster automatisch geplaatst via de rode hoeken. Klopt het? Anders kun je een stip nog verslepen.');
+});
 
 /* ---------- vastleggen en vergelijken ---------- */
 function capture(){
